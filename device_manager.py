@@ -28,6 +28,7 @@ import threading
 import psutil
 from zeroconf import DNSQuestionType, IPVersion, ServiceStateChange
 from zeroconf.asyncio import AsyncServiceBrowser, AsyncServiceInfo, AsyncZeroconf
+from pymobiledevice3 import usbmux
 from pymobiledevice3.lockdown import create_using_usbmux, create_using_tcp
 from pymobiledevice3.services.amfi import AmfiService
 from pymobiledevice3.common import get_home_folder
@@ -308,6 +309,63 @@ def paired_wifi_macs():
             if mac and record.get("HostPrivateKey"):
                 found.setdefault(mac, (udid, record))
     return found
+
+
+# ----- Pairing file for the betterGeoPort iPhone app ------------------------ #
+# The iPhone app sets the phone's own location through the LocalDevVPN
+# loopback, using this computer's lockdown pair record. That record is a full
+# trust key to the device, so it is only ever handed to the user as a file
+# they asked for, and EscrowBag (which the app doesn't need) is left out.
+
+PAIRING_FILE_KEYS = ("HostPrivateKey", "HostCertificate", "DeviceCertificate",
+                     "RootCertificate", "RootPrivateKey", "HostID", "SystemBUID")
+PAIRING_NOT_FOUND = ("This computer has no pairing record for that device. Connect it by "
+                     "USB, unlock it and tap Trust, then try again.")
+_UDID = re.compile(r"[0-9A-Fa-f-]{24,40}")
+
+
+def _usable_pair_record(record):
+    return isinstance(record, dict) and all(record.get(k) for k in PAIRING_FILE_KEYS)
+
+
+def find_pair_record(udid):
+    """This computer's lockdown pair record for `udid`, or None. Asks the OS
+    usbmux first (no admin rights needed), then reads the record files."""
+    try:
+        with usbmux.create_mux() as mux:
+            if isinstance(mux, usbmux.PlistMuxConnection):
+                for serial in dict.fromkeys((udid, udid.replace("-", ""))):
+                    try:
+                        record = mux.get_pair_record(serial)
+                    except Exception:                   # noqa: BLE001
+                        continue
+                    if _usable_pair_record(record):
+                        return dict(record)
+    except Exception:                                   # noqa: BLE001
+        pass
+    for folder in PAIR_RECORD_DIRS + [str(get_home_folder())]:
+        try:
+            with open(os.path.join(folder, f"{udid}.plist"), "rb") as f:
+                record = plistlib.load(f)
+        except Exception:                               # noqa: BLE001
+            continue
+        if _usable_pair_record(record):
+            return record
+    return None
+
+
+def pairing_file_for_app(udid):
+    """The pair record the way the iPhone app imports it: XML plist bytes
+    with the UDID added and EscrowBag left out. Raises LookupError when this
+    computer has no record for `udid`."""
+    if not _UDID.fullmatch(udid or ""):
+        raise LookupError("That isn't a device id.")
+    record = find_pair_record(udid)
+    if record is None:
+        raise LookupError(PAIRING_NOT_FOUND)
+    record = {k: v for k, v in record.items() if k != "EscrowBag"}
+    record.setdefault("UDID", udid)
+    return plistlib.dumps(record, fmt=plistlib.FMT_XML)
 
 
 WIFI_SYNC_SERVICE = "_apple-mobdev2._tcp.local."

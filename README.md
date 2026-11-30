@@ -224,6 +224,20 @@ network device:
   working with no internet. *Tile usage is subject to each provider's policy —
   keep downloads modest.*
 
+### iPhone app (no computer needed)
+
+A companion iPhone app (sideloaded, in a separate repository) sets the phone's
+own location without a computer. It uses this computer's pairing with the phone:
+
+1. Connect the iPhone here once (USB, unlock, **Trust**).
+2. In its device card, click **📱 For iPhone app** and save the
+   `.mobiledevicepairing` file.
+3. AirDrop it to that iPhone (or put it in *Files › On My iPhone › betterGeoPort*),
+   open it with betterGeoPort, then delete the copy on this computer.
+
+The file is a key to that device, so treat it like a password. The export leaves
+out the record's `EscrowBag`, and only betterGeoPort's own page can request it.
+
 ---
 
 ## How it works
@@ -251,6 +265,9 @@ This is an unauthenticated HTTP server that controls devices and runs as **root*
 
 - binds to `127.0.0.1` only; rejects non-local `Host` headers (anti DNS-rebinding)
 - tile providers are whitelisted (no open proxy / SSRF); cache paths are validated
+- the pairing-file export (`/export_pairing_file`) needs a JSON body plus an
+  `X-BetterGeoPort` header and a same-origin `Origin`, so other websites can't
+  trigger it; the file is sent `no-store` and never logged
 - no telemetry, no third-party IP geolocation
 
 Still, only run it on a machine you trust, and prefer USB on untrusted networks.
