@@ -352,6 +352,7 @@ function renderDevices(){
       actions.appendChild(resetBtn(udid));
       actions.appendChild(mkBtn("Disconnect","sm",()=>disconnectDevice(udid)));
     }
+    if(d.class === "iPhone" || d.class === "iPad") actions.appendChild(exportBtn(udid));
     list.appendChild(el);
   });
 }
@@ -366,6 +367,41 @@ function resetBtn(udid){
   const b = mkBtn("↩ Real location","sm danger",()=>resetDevice(udid));
   b.title = "Stop simulating and put the device back on its real GPS location (connects first if needed)";
   return b;
+}
+function exportBtn(udid){
+  const b = mkBtn("📱 For iPhone app","sm",()=>exportPairing(udid));
+  b.title = "Save a pairing file for the betterGeoPort iPhone app, so the device can set its own location without this computer";
+  return b;
+}
+async function exportPairing(udid){
+  const d = state.devices[udid];
+  if(!confirm(`Save a pairing file for ${d.name}?\n\n`
+      + `The betterGeoPort iPhone app uses it to set ${d.name}'s location without this computer. `
+      + `It's a key to that device: put it only on ${d.name} itself (AirDrop it, or Files › On My iPhone › betterGeoPort), `
+      + `then delete it here. Don't share it.\n\n`
+      + `On the device you also need the LocalDevVPN app (App Store) turned on, on Wi-Fi.`)) return;
+  try {
+    const r = await fetch("/export_pairing_file", {
+      method:"POST",
+      headers:{"Content-Type":"application/json","X-BetterGeoPort":"1"},
+      body:JSON.stringify({udid, deviceName:d.name})
+    });
+    if(!r.ok){
+      let msg = "export failed";
+      try { msg = (await r.json()).error || msg; } catch(e){}
+      toast(`${d.name}: ${msg}`,"err"); return;
+    }
+    const blob = await r.blob();
+    const m = /filename="([^"]+)"/.exec(r.headers.get("Content-Disposition") || "");
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = m ? m[1] : "pairing.mobiledevicepairing";
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(()=>URL.revokeObjectURL(a.href), 2000);
+    toast(`Saved ${a.download}. Move it to ${d.name} and open it with betterGeoPort.`,"ok");
+  } catch(e){
+    toast(`${d.name}: ${e}`,"err");
+  }
 }
 function escapeHtml(s){ return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
 

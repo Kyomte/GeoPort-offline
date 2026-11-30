@@ -210,6 +210,52 @@ finally:
     main._amds_last_start[0] = float("-inf")
 print("PASS: opens Apple Devices to start its device service, at most once a minute")
 
+# ---- pairing file for the iPhone app: this page only, no EscrowBag ------- #
+import plistlib
+record = {k: b"key" for k in ("HostPrivateKey", "HostCertificate", "DeviceCertificate",
+                               "RootCertificate", "RootPrivateKey")}
+record.update(HostID="HOST", SystemBUID="BUID", EscrowBag=b"secret", WiFiMACAddress="aa:bb")
+udid = "00008150-0011223344556677"
+record_dir = os.path.join(tmp, "lockdown")
+os.makedirs(record_dir)
+with open(os.path.join(record_dir, udid + ".plist"), "wb") as fh:
+    plistlib.dump(record, fh)
+
+
+def no_usbmux():
+    raise ConnectionError("no usbmux in this test")
+
+
+real = (device_manager.PAIR_RECORD_DIRS, device_manager.usbmux, device_manager.get_home_folder)
+device_manager.PAIR_RECORD_DIRS = [record_dir]          # not this machine's real records
+device_manager.usbmux = SimpleNamespace(create_mux=no_usbmux, PlistMuxConnection=object)
+device_manager.get_home_folder = lambda: tmp
+ok = {"X-BetterGeoPort": "1", "Origin": "http://localhost"}
+try:
+    refused = [({}, {"json": {"udid": udid}}),                                  # no custom header
+               ({"X-BetterGeoPort": "1"}, {"data": json.dumps({"udid": udid}),    # cross-site simple POST
+                                           "content_type": "text/plain"}),
+               ({"X-BetterGeoPort": "1", "Origin": "http://evil.example"}, {"json": {"udid": udid}}),
+               ({"X-BetterGeoPort": "1", "Origin": "http://localhost:9999"}, {"json": {"udid": udid}}),
+               ({"X-BetterGeoPort": "1", "Sec-Fetch-Site": "cross-site"}, {"json": {"udid": udid}})]
+    for headers, kw in refused:
+        r = client.post("/export_pairing_file", headers=headers, **kw)
+        assert r.status_code == 403 and b"HostPrivateKey" not in r.get_data(), (headers, r.status_code)
+    r = client.post("/export_pairing_file", headers=ok, json={"udid": udid, "deviceName": "Test's phone <Pro>"})
+    assert r.status_code == 200, r.get_data()
+    assert r.headers["Cache-Control"] == "no-store"
+    assert 'filename="Tests phone Pro.mobiledevicepairing"' in r.headers["Content-Disposition"]
+    out = plistlib.loads(r.get_data())
+    assert out["UDID"] == udid and out["HostPrivateKey"] == b"key" and "EscrowBag" not in out, out
+    r = client.post("/export_pairing_file", headers=ok, json={"udid": "00008150-0000000000000AAAA"})
+    assert r.status_code == 404 and "Trust" in r.get_json()["error"], r.get_data()
+    r = client.post("/export_pairing_file", headers=ok, json={"udid": "../../../etc/passwd"})
+    assert r.status_code == 404, r.get_data()
+finally:
+    device_manager.PAIR_RECORD_DIRS, device_manager.usbmux, device_manager.get_home_folder = real
+assert "exportPairing" in html and '"X-BetterGeoPort":"1"' in html
+print("PASS: pairing file export: this page only, UDID added, EscrowBag left out")
+
 # ---- port check ---------------------------------------------------------- #
 with socket.socket() as srv:
     srv.bind(("127.0.0.1", 0))

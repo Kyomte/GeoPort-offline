@@ -14,6 +14,7 @@ This rebuild:
 """
 
 import os
+import re
 import sys
 import time
 import ctypes
@@ -31,7 +32,8 @@ import webbrowser
 import psutil
 import requests
 import pycountry
-from flask import Flask, jsonify, render_template, request
+from urllib.parse import urlparse
+from flask import Flask, Response, jsonify, render_template, request
 
 from pymobiledevice3.usbmux import list_devices
 from pymobiledevice3.lockdown import create_using_usbmux, create_using_tcp
@@ -39,7 +41,7 @@ from pymobiledevice3.lockdown import create_using_usbmux, create_using_tcp
 from tiles import tiles_bp, is_online
 from device_manager import (DeviceManager, is_ios_17_plus, device_lockdown, discover_wifi,
                             add_manual_host, direct_wifi_lockdown, WIFI_ASLEEP, device_call,
-                            DeviceNotAnswering)
+                            DeviceNotAnswering, pairing_file_for_app)
 
 # --------------------------------------------------------------------------- #
 # Args / logging / app
@@ -334,6 +336,52 @@ def add_wifi_host():
                                  f"same network or hotspot as this computer, and has it been "
                                  f"connected by USB once?"})
     return jsonify({'udid': udid})
+
+
+# --------------------------------------------------------------------------- #
+# Pairing file for the betterGeoPort iPhone app
+# --------------------------------------------------------------------------- #
+
+def _from_this_page():
+    """Whether a request came from betterGeoPort's own page. Other websites
+    can make a browser send a plain POST here, but not one with a JSON body
+    or a custom header: those need a CORS preflight, which this server never
+    approves. Origin and Sec-Fetch-Site are checked too when the browser
+    sends them."""
+    if request.headers.get('X-BetterGeoPort') != '1' or not request.is_json:
+        return False
+    site = request.headers.get('Sec-Fetch-Site')
+    if site and site not in ('same-origin', 'none'):
+        return False
+    origin = request.headers.get('Origin')
+    if origin:
+        parsed = urlparse(origin)
+        if parsed.hostname not in _ALLOWED_HOSTS or parsed.netloc != request.host:
+            return False
+    return True
+
+
+@app.route('/export_pairing_file', methods=['POST'])
+def export_pairing_file():
+    """This computer's pair record for a device, as a file for the iPhone app
+    to import. It's a full trust key to that device: only this page may ask
+    for it, and it's never cached or logged."""
+    if not _from_this_page():
+        return jsonify({'error': 'Forbidden'}), 403
+    data = request.get_json(silent=True) or {}
+    udid = str(data.get('udid') or '')
+    try:
+        content = pairing_file_for_app(udid)
+    except LookupError as exc:
+        return jsonify({'error': str(exc)}), 404
+    name = re.sub(r"[^A-Za-z0-9 ._-]+", "", str(data.get('deviceName') or '')).strip(" .")
+    logger.info(f"Exported a pairing file for the iPhone app (device ...{udid[-6:]})")
+    resp = Response(content, mimetype='application/octet-stream')
+    resp.headers['Content-Disposition'] = \
+        f'attachment; filename="{name or udid[-8:]}.mobiledevicepairing"'
+    resp.headers['Cache-Control'] = 'no-store'
+    resp.headers['X-Content-Type-Options'] = 'nosniff'
+    return resp
 
 
 # --------------------------------------------------------------------------- #
